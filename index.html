@@ -187,11 +187,15 @@ function dropdown(options) {
   return select;
 }
 const isHook = url => /^https:\/\/((ptb|canary)\.)?discord(app)?\.com\/api\/webhooks\/\d+\/[\w-]+$/.test(url);
-async function post(url, content, users = []) {
+// Что дописывается к результату сдавшего и какие роли пингуются
+const PRACTICE_TEXT = "Вам необходимо пройти практическую часть по Traffic Stop и задержанию у сотрудников RTD или IAD.";
+const PING_ROLES = ["1562480325102145679", "1562480321826656356"];
+
+async function post(url, content, users = [], roles = []) {
   const response = await fetch(url, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ content, allowed_mentions: { parse: [], users } })
+    body: JSON.stringify({ content, allowed_mentions: { parse: [], users, roles } })
   });
   if (!response.ok) throw new Error("Discord " + response.status);
 }
@@ -402,6 +406,9 @@ async function finish(timeout) {
     message = session.name + (session.discord ? " (<@" + session.discord + ">)" : "") + ": " + percent + "% " +
       (score * 100 >= window.DATA.pass * picked.length ? "✅ СДАЛ" : "❌ НЕ СДАЛ") +
       "\nВремя: " + Math.floor(spent / 60) + " мин " + spent % 60 + " с" + (timeout ? " (время вышло)" : "");
+    if (score * 100 >= window.DATA.pass * picked.length) {
+      message += "\n\n" + PRACTICE_TEXT + "\n\n" + PING_ROLES.map(id => "<@&" + id + ">").join(" ");
+    }
     log = { time: Date.now(), name: session.name, discord: session.discord, percent,
       passed: score * 100 >= window.DATA.pass * picked.length, spent, answers };
     $("list").textContent = "";
@@ -419,7 +426,7 @@ async function finish(timeout) {
   try {
     const hook = atob(window.DATA.hook);
     if (!hook) throw new Error();
-    await post(hook, message, session.discord ? [session.discord] : []);
+    await post(hook, message, session.discord ? [session.discord] : [], message.includes(PRACTICE_TEXT) ? PING_ROLES : []);
     $("status").textContent = result;
     $("form").hidden = true;
   } catch (e) {
