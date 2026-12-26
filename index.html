@@ -152,7 +152,6 @@ async function makeData(bank, password) {
   };
   const old = (typeof window !== "undefined" && window.DATA) || {};
   data.logUrl = old.logUrl;
-  data.logVault = old.logVault;
   return "window.DATA = " + JSON.stringify(data) + ";\n";
 }
 // ===== ОБЩЕЕ (конец) =====
@@ -446,7 +445,7 @@ $("form").addEventListener("submit", event => { event.preventDefault(); finish(f
 $("form").addEventListener("keydown", event => { if (event.key === "Enter" && event.target.tagName === "INPUT") event.preventDefault(); });
 
 // ===== АДМИНКА =====
-let bank = null, password = "", dirty = false;
+let bank = null, password = "", dirty = false, logUrl = null;
 window.addEventListener("beforeunload", e => { if (dirty) e.preventDefault(); });
 
 $("adminBtn").onclick = () => {
@@ -463,7 +462,7 @@ $("adminBtn").onclick = () => {
     event.preventDefault();
     note.textContent = "Проверяю…";
     try {
-      bank = await unlock(window.DATA.vault, input.value);
+      bank = await adminOpen(input.value);
       password = input.value;
       showAdmin();
     } catch (e) {
@@ -527,6 +526,39 @@ function showAdmin() {
   const pass = field(set, "Новый пароль (пусто = не менять, минимум 12 символов)", input("", "password"));
   root.append(set);
 
+  // подключение логов
+  const conn = el("details"), connNote = el("p", "", "hint");
+  const link = input(logUrl === null ? (window.DATA.logUrl || "") : logUrl);
+  link.style.width = "100%";
+  link.oninput = () => { logUrl = link.value.trim(); dirty = true; };
+  const code = el("textarea");
+  code.rows = 6;
+  code.readOnly = true;
+  const copy = btn("Скопировать код", () => { code.select(); document.execCommand("copy"); });
+  conn.append(el("summary", "Подключение логов (настраивается один раз)"), el("p",
+    "1. Создайте новую Google Таблицу (sheets.new).\n2. Расширения → Apps Script. Удалите всё и вставьте код ниже.\n3. «Начать развертывание» → «Новое развертывание» → «Веб-приложение».\n4. «Запуск от имени: я», «У кого есть доступ: все». Разрешите доступ.\n5. Вставьте ссылку веб-приложения в поле ниже.\n6. Нажмите «Скачать data.js» и замените файл на GitHub.", "hint"));
+  const showCode = () => { code.value = scriptCode(c.readKey); conn.insertBefore(code, conn.children[2] || null); code.after(copy); };
+  if (!c.readKey) {
+    // пароль админа меняли раньше: один раз берём ключ паролем списка вопросов
+    const listPass = input("", "password");
+    listPass.placeholder = "Пароль списка вопросов";
+    const open = btn("Показать код", async () => {
+      try {
+        c.readKey = (await unlock(LIST_VAULT, listPass.value)).logKey;
+        dirty = true;
+        listPass.remove(); open.remove(); connNote.textContent = "";
+        showCode();
+      } catch (e) {
+        connNote.textContent = "Неверный пароль.";
+      }
+    });
+    conn.append(listPass, open, connNote);
+  } else {
+    showCode();
+  }
+  field(conn, "Ссылка веб-приложения (заканчивается на /exec)", link);
+  set.append(conn);
+
   // сохранение
   const save = el("fieldset"), saveNote = el("p", "", "hint");
   save.append(el("legend", "Сохранить"), btn("Скачать data.js", async () => {
@@ -536,7 +568,9 @@ function showAdmin() {
       if (!(c.minutes > 0)) throw new Error("Время должно быть больше нуля");
       if (pass.value && pass.value.length < 12) throw new Error("Новый пароль короче 12 символов");
       saveNote.textContent = "Готовлю файл…";
+      if (logUrl && !isLogUrl(logUrl)) throw new Error("Ссылка веб-приложения должна заканчиваться на /exec");
       await latest();
+      if (logUrl !== null) window.DATA.logUrl = logUrl;
       const text = await makeData(bank, pass.value || password);
       password = pass.value || password;
       const a = el("a");
@@ -623,22 +657,40 @@ function logEntry(x) {
 }
 
 // ===== ПАНЕЛЬ ЛОГОВ (отдельный пароль) =====
-const DEFAULT_LOG_VAULT = {"salt":"0COML/CSvGctCKw4O2DLXw==","iv":"gM8TUNM0m3BP8n05","data":"i2sXYTdEeYcVs88TVJiCp3Exdoc2SdqR7M1ywQPHZyKqgGbjnVSpwbiS/DbtG8MpXjTclOQLLqrIBeJV6Q=="};
+// Ключ чтения логов, зашифрованный паролем логов и списка и отдельно паролем админа
+const LIST_VAULT = {"salt": "HYq0bpCHr1lrSWVwQ4wEkg==", "iv": "YWd/FFv6GHRIB3ne", "data": "pjLT5qEa+/s9e6gkeuRPorSVmsrFjLoex/JyJ4BzqjdzdfyqGBAsTc/KgRvdTjqgjPU8H7LlRCjQr+LWhA=="};
+const ADMIN_KEY_VAULT = {"salt": "fLSrdNhL+Hx2z3RQr3Yvww==", "iv": "4ScTcPYD/4PVFTRK", "data": "tETnJV7PGZMEO5KjczbUrF+qD8UwWlrJ07VlAh5CYiafTuoJV2oacGeuoAn5KIEuwdHPzbtHLF1iC6KMeg=="};
+
+// Пароль админа подходит ко всему
+async function adminOpen(pass) {
+  const opened = await unlock(window.DATA.vault, pass);
+  if (!opened.settings.readKey) {
+    try { opened.settings.readKey = (await unlock(ADMIN_KEY_VAULT, pass)).logKey; } catch (e) {}
+  }
+  return opened;
+}
 
 $("logsBtn").onclick = () => {
   $("exam").hidden = true;
   $("admin").hidden = false;
   $("adminBtn").hidden = $("logsBtn").hidden = $("listBtn").hidden = true;
   const form = el("form"), pass = input("", "password"), note = el("p");
-  pass.placeholder = "Пароль логов";
+  pass.placeholder = "Пароль";
   pass.required = true;
   form.append(pass, " ", el("button", "Войти"), " ", btn("Назад", () => location.reload()), note);
   form.onsubmit = async event => {
     event.preventDefault();
     note.textContent = "Проверяю…";
     try {
-      const secret = await unlock((window.DATA && window.DATA.logVault) || DEFAULT_LOG_VAULT, pass.value);
-      showLogs(secret, pass.value);
+      let secret;
+      try {
+        secret = await unlock(LIST_VAULT, pass.value);
+      } catch (e) {
+        const key = (await adminOpen(pass.value)).settings.readKey;
+        if (!key) return note.textContent = "Пароль админа верный, но ключа логов в нём нет. Откройте логи паролем списка вопросов.";
+        secret = { logKey: key };
+      }
+      showLogs(secret);
     } catch (e) {
       note.textContent = "Неверный пароль.";
     }
@@ -648,7 +700,7 @@ $("logsBtn").onclick = () => {
   pass.focus();
 };
 
-function showLogs(secret, password) {
+function showLogs(secret) {
   const root = $("admin"), note = el("p", "", "hint"), list = el("div");
   const url = (window.DATA && window.DATA.logUrl) || "";
 
@@ -657,7 +709,7 @@ function showLogs(secret, password) {
     list.textContent = "";
     try {
       const result = await callLog(url, { read: secret.logKey });
-      if (result.error) return note.textContent = "Ключ не совпадает. Вставьте в Apps Script код из «Подключения» и разверните новую версию.";
+      if (result.error) return note.textContent = "Ключ не совпадает. Вставьте в Apps Script код из админ-панели и разверните новую версию.";
       const entries = result.rows.map(r => { try { return JSON.parse(r); } catch (e) { return null; } })
         .filter(x => x && Array.isArray(x.answers)).reverse();
       note.textContent = "Попыток: " + entries.length;
@@ -667,53 +719,30 @@ function showLogs(secret, password) {
     }
   };
 
-  const setup = el("details"), link = input(url), code = el("textarea"), setupNote = el("p", "", "hint");
-  code.rows = 6;
-  code.readOnly = true;
-  code.value = scriptCode(secret.logKey);
-  link.style.width = "100%";
-  setup.open = !url;
-  setup.append(el("summary", "Подключение (настраивается один раз)"), el("p",
-    "1. Создайте новую Google Таблицу (sheets.new).\n2. Расширения → Apps Script. Удалите всё и вставьте код ниже.\n3. «Начать развертывание» → «Новое развертывание» → «Веб-приложение».\n4. «Запуск от имени: я», «У кого есть доступ: все». Разрешите доступ.\n5. Вставьте ссылку веб-приложения в поле ниже.\n6. Скачайте data.js и замените на GitHub.", "hint"),
-    code, btn("Скопировать код", () => { code.select(); document.execCommand("copy"); }));
-  field(setup, "Ссылка веб-приложения (заканчивается на /exec)", link);
-  setup.append(btn("Скачать data.js", async () => {
-    if (!window.DATA) return setupNote.textContent = "Не найден data.js.";
-    const next = link.value.trim();
-    if (!isLogUrl(next)) return setupNote.textContent = "Ссылка должна заканчиваться на /exec.";
-    await latest();
-    window.DATA.logUrl = next;
-    window.DATA.logVault = await lock(secret, password);
-    const a = el("a");
-    a.href = URL.createObjectURL(new Blob(["window.DATA = " + JSON.stringify(window.DATA) + ";\n"], { type: "text/javascript" }));
-    a.download = "data.js";
-    a.click();
-    setupNote.textContent = "Файл скачан. Замените им data.js на GitHub и откройте страницу заново.";
-  }), setupNote);
-
   root.textContent = "";
   root.append(el("h2", "Логи ответов"));
   if (url) root.append(btn("Обновить", load), note, list);
-  root.append(setup, btn("Выйти", () => location.reload()));
+  else root.append(el("p", "Логи ещё не подключены. Подключение находится в админ-панели."));
+  root.append(btn("Выйти", () => location.reload()));
   if (url) load();
 }
 
-// ===== СПИСОК ВОПРОСОВ (свой пароль) =====
-const LIST_VAULT = {"salt":"jZLvr6PKzxoPdiRMwbe3eg==","iv":"lfSRUtF5xtGb+vy8","data":"+xlEVVFP+6uh2nlxnLCH5oh/GIhYxVUIzzUdmQiPPkwI"};
+// ===== СПИСОК ВОПРОСОВ =====
 $("listBtn").onclick = () => {
   if (!window.DATA) return;
   $("exam").hidden = true;
   $("admin").hidden = false;
   $("adminBtn").hidden = $("logsBtn").hidden = $("listBtn").hidden = true;
   const form = el("form"), pass = input("", "password"), note = el("p");
-  pass.placeholder = "Пароль списка вопросов";
+  pass.placeholder = "Пароль";
   pass.required = true;
   form.append(pass, " ", el("button", "Открыть"), " ", btn("Назад", () => location.reload()), note);
   form.onsubmit = async event => {
     event.preventDefault();
     note.textContent = "Проверяю…";
     try {
-      await unlock(LIST_VAULT, pass.value);
+      try { await unlock(LIST_VAULT, pass.value); }
+      catch (e) { await unlock(window.DATA.vault, pass.value); }
     } catch (e) {
       return note.textContent = "Неверный пароль.";
     }
