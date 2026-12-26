@@ -54,7 +54,7 @@
 
 <script>
 // ===== ОБЩЕЕ (начало) =====
-const SECTIONS = { pk: "Процессуальный кодекс", gun: "Об оружии", sahp: "О SAHP", other: "Другие законы", sit: "Ситуации", extra: "Особые форматы" };
+const SECTIONS = { ts: "Трафик-стоп", viol: "Нарушение или нет", det: "Задержание", arr: "Обыск и арест", force: "Сила и оружие", sahp: "Служба в SAHP", extra: "Порядок действий" };
 const TYPES = {
   one: ["Один ответ", "Каждый вариант с новой строки. Перед правильным поставьте +"],
   many: ["Несколько ответов", "Каждый вариант с новой строки. Перед каждым правильным поставьте +"],
@@ -616,7 +616,7 @@ function showAdmin() {
     });
   };
   const edit = i => {
-    const q = i < 0 ? { s: "pk", t: "one", q: "", a: "" } : bank.questions[i];
+    const q = i < 0 ? { s: "ts", t: "one", q: "", a: "" } : bank.questions[i];
     editor.textContent = "";
     const box = el("fieldset"), sec = el("select"), type = el("select");
     box.append(el("legend", i < 0 ? "Новый вопрос" : "Редактирование"));
