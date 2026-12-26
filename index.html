@@ -33,7 +33,10 @@
   <p id="intro">Загрузка…</p>
   <form id="start" hidden>
     <input type="text" id="name" placeholder="Имя Фамилия" maxlength="50" required>
+    <input type="text" id="discord" placeholder="Ваш Discord ID (цифры)" inputmode="numeric" maxlength="25" required
+      pattern="\s*(<@!?)?[0-9]{17,20}>?\s*" title="17–20 цифр">
     <button>Начать тест</button>
+    <p class="hint">Как узнать ID: в Discord откройте «Настройки пользователя → Расширенные» и включите «Режим разработчика». Затем нажмите на свой профиль и выберите «Копировать ID пользователя».</p>
   </form>
   <div id="timer" hidden></div>
   <form id="form" hidden>
@@ -178,11 +181,11 @@ function dropdown(options) {
   return select;
 }
 const isHook = url => /^https:\/\/((ptb|canary)\.)?discord(app)?\.com\/api\/webhooks\/\d+\/[\w-]+$/.test(url);
-async function post(url, content) {
+async function post(url, content, users = []) {
   const response = await fetch(url, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ content, allowed_mentions: { parse: [] } })
+    body: JSON.stringify({ content, allowed_mentions: { parse: [], users } })
   });
   if (!response.ok) throw new Error("Discord " + response.status);
 }
@@ -297,7 +300,7 @@ async function finish(timeout) {
     const score = late ? 0 : picked.filter((q, i) => hash(q.id + "#" + readers[i]()) === q.key).length;
     percent = Math.round(score * 100 / picked.length);
     const spent = Math.min(window.DATA.minutes * 60, Math.round((Date.now() - session.start) / 1000));
-    message = session.name + ": " + percent + "% " +
+    message = session.name + (session.discord ? " (<@" + session.discord + ">)" : "") + ": " + percent + "% " +
       (score * 100 >= window.DATA.pass * picked.length ? "✅ СДАЛ" : "❌ НЕ СДАЛ") +
       "\nВремя: " + Math.floor(spent / 60) + " мин " + spent % 60 + " с" + (timeout ? " (время вышло)" : "");
     $("list").textContent = "";
@@ -310,7 +313,7 @@ async function finish(timeout) {
   try {
     const hook = atob(window.DATA.hook);
     if (!hook) throw new Error();
-    await post(hook, message);
+    await post(hook, message, session.discord ? [session.discord] : []);
     $("status").textContent = result;
     $("form").hidden = true;
   } catch (e) {
@@ -325,7 +328,7 @@ $("start").addEventListener("submit", event => {
   const ids = shuffle(Object.entries(window.DATA.plan).flatMap(([s, n]) =>
     shuffle(window.DATA.questions.filter(q => q.s === s)).slice(0, n))).map(q => q.id);
   const now = Date.now();
-  session = { name: $("name").value.trim(), ids, start: now, deadline: now + window.DATA.minutes * 60000, stamp: window.DATA.vault.iv };
+  session = { name: $("name").value.trim(), discord: $("discord").value.replace(/\D/g, ""), ids, start: now, deadline: now + window.DATA.minutes * 60000, stamp: window.DATA.vault.iv };
   store.set(session);
   begin();
 });
@@ -512,4 +515,3 @@ document.body.append(script);
 </script>
 </body>
 </html>
-
