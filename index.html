@@ -1,0 +1,514 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Экзамен SAHP</title>
+<style>
+  :root { color-scheme: light dark; }
+  body { font-family: system-ui, sans-serif; max-width: 720px; margin: 0 auto; padding: 16px; }
+  fieldset { margin: 0 0 16px; border: 1px solid #888; border-radius: 8px; min-width: 0; }
+  legend { font-weight: 600; }
+  label { display: block; padding: 6px 0; }
+  input, button, select, textarea { font: inherit; font-size: 16px; padding: 7px 10px; max-width: 100%; box-sizing: border-box; }
+  input[type=radio], input[type=checkbox] { padding: 0; }
+  textarea { width: 100%; }
+  .top { display: flex; justify-content: flex-end; }
+  .row { display: flex; gap: 8px; align-items: center; margin: 6px 0; }
+  .row span { flex: 1; }
+  .hint { opacity: .7; margin: 4px 0 6px; font-size: 14px; white-space: pre-line; }
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0; }
+  .chips button { text-align: left; }
+  .answer { border: 1px dashed #888; border-radius: 8px; padding: 8px; min-height: 40px; }
+  #timer { position: sticky; top: 0; background: Canvas; padding: 8px 0; font-weight: 700; font-size: 20px; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<div class="top"><button type="button" id="adminBtn">Админ</button></div>
+<h1>Экзамен SAHP</h1>
+
+<div id="exam">
+  <p id="intro">Загрузка…</p>
+  <form id="start" hidden>
+    <input type="text" id="name" placeholder="Имя Фамилия" maxlength="50" required>
+    <button>Начать тест</button>
+  </form>
+  <div id="timer" hidden></div>
+  <form id="form" hidden>
+    <div id="list"></div>
+    <button id="send">Завершить тест</button>
+  </form>
+  <p id="status"></p>
+</div>
+
+<div id="admin" hidden></div>
+
+<script>
+// ===== ОБЩЕЕ (начало) =====
+const SECTIONS = { pk: "Процессуальный кодекс", gun: "Об оружии", sahp: "О SAHP", other: "Другие законы", sit: "Ситуации", extra: "Особые форматы" };
+const TYPES = {
+  one: ["Один ответ", "Каждый вариант с новой строки. Перед правильным поставьте +"],
+  many: ["Несколько ответов", "Каждый вариант с новой строки. Перед каждым правильным поставьте +"],
+  order: ["Порядок", "Пункты с новой строки в ПРАВИЛЬНОМ порядке"],
+  build: ["Конструктор", "Блоки с новой строки в правильном порядке. Перед лишними блоками поставьте -"],
+  num: ["Вписать число", "Только правильное число"],
+  blank: ["Заполнить пропуски", "Текст с пропусками вида [правильный|неверный|неверный]"],
+  match: ["Пары и группы", "Каждая строка: пункт = пара (или название группы)"]
+};
+
+function hash(text) {
+  let h = 2166136261;
+  for (let r = 0; r < 200; r++)
+    for (let i = 0; i < text.length; i++) h = Math.imul(h ^ text.charCodeAt(i), 16777619);
+  return (h >>> 0).toString(36);
+}
+
+// Превращает вопрос из редактора в вопрос для участника (без открытого ответа)
+function compile(x, id) {
+  const lines = x.a.split("\n").map(s => s.trim()).filter(Boolean);
+  const mix = a => [...a].sort();
+  const need = (ok, msg) => { if (!ok) throw new Error(msg + ": " + (x.q || x.a).slice(0, 60)); };
+  const unique = a => need(new Set(a).size === a.length, "Есть одинаковые варианты");
+  const out = { id, s: x.s, type: x.t, q: x.q.trim() };
+  let a;
+  need(x.t === "blank" || out.q, "Пустой вопрос");
+  if (x.t === "one" || x.t === "many") {
+    const right = lines.filter(l => l[0] === "+").map(l => l.slice(1).trim());
+    out.options = mix(lines.map(l => l.replace(/^\+\s*/, "")));
+    need(out.options.length > 1, "Нужно минимум 2 варианта");
+    need(x.t === "one" ? right.length === 1 : right.length > 0, "Проверьте отметки +");
+    unique(out.options);
+    a = mix(right).join("|");
+  } else if (x.t === "order") {
+    need(lines.length > 1, "Нужно минимум 2 пункта");
+    unique(lines);
+    out.options = mix(lines);
+    a = lines.join("|");
+  } else if (x.t === "build") {
+    const right = lines.filter(l => l[0] !== "-");
+    out.options = mix(lines.map(l => l.replace(/^-\s*/, "")));
+    need(right.length > 0, "Нет правильных блоков");
+    unique(out.options);
+    a = right.join("|");
+  } else if (x.t === "num") {
+    need(lines.length === 1 && !isNaN(Number(lines[0])), "Нужно одно число");
+    a = String(Number(lines[0]));
+  } else if (x.t === "blank") {
+    const gaps = [];
+    out.q = out.q || "Заполните пропуски.";
+    out.text = x.a.trim().replace(/\[([^\]]*)\]/g, (m, g) => "{" + (gaps.push(g.split("|").map(s => s.trim())) - 1) + "}");
+    need(gaps.length && gaps.every(g => g.length > 1), "Нужны пропуски вида [верно|неверно]");
+    gaps.forEach(unique);
+    out.options = gaps.map(mix);
+    a = gaps.map(g => g[0]).join("|");
+  } else {
+    const pairs = lines.map(l => {
+      const k = l.indexOf("=");
+      need(k > 0, "Нужен знак = в каждой строке");
+      return [l.slice(0, k).trim(), l.slice(k + 1).trim()];
+    });
+    out.left = mix(pairs.map(p => p[0]));
+    unique(out.left);
+    out.options = mix(new Set(pairs.map(p => p[1])));
+    a = mix(pairs.map(p => p.join("="))).join("|");
+  }
+  out.key = hash(id + "#" + a);
+  return out;
+}
+
+const toB64 = bytes => { let s = ""; bytes.forEach(b => s += String.fromCharCode(b)); return btoa(s); };
+const fromB64 = text => Uint8Array.from(atob(text), c => c.charCodeAt(0));
+async function keyFrom(password, salt) {
+  const base = await crypto.subtle.importKey("raw", new TextEncoder().encode(password), "PBKDF2", false, ["deriveKey"]);
+  return crypto.subtle.deriveKey({ name: "PBKDF2", salt, iterations: 600000, hash: "SHA-256" },
+    base, { name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]);
+}
+async function lock(bank, password) {
+  const salt = crypto.getRandomValues(new Uint8Array(16)), iv = crypto.getRandomValues(new Uint8Array(12));
+  const data = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, await keyFrom(password, salt),
+    new TextEncoder().encode(JSON.stringify(bank)));
+  return { salt: toB64(salt), iv: toB64(iv), data: toB64(new Uint8Array(data)) };
+}
+async function unlock(vault, password) {
+  const plain = await crypto.subtle.decrypt({ name: "AES-GCM", iv: fromB64(vault.iv) },
+    await keyFrom(password, fromB64(vault.salt)), fromB64(vault.data));
+  return JSON.parse(new TextDecoder().decode(plain));
+}
+async function makeData(bank, password) {
+  const c = bank.settings;
+  const data = {
+    hook: btoa(c.resultHook), minutes: c.minutes, pass: c.pass, plan: c.plan,
+    questions: bank.questions.map((x, i) => compile(x, i)),
+    vault: await lock(bank, password)
+  };
+  return "window.DATA = " + JSON.stringify(data) + ";\n";
+}
+// ===== ОБЩЕЕ (конец) =====
+
+const $ = id => document.getElementById(id);
+function el(tag, text, cls) {
+  const e = document.createElement(tag);
+  if (text !== undefined) e.textContent = text;
+  if (cls) e.className = cls;
+  return e;
+}
+function btn(text, onclick) {
+  const b = el("button", text);
+  b.type = "button";
+  b.onclick = onclick;
+  return b;
+}
+function shuffle(arr) {
+  const a = arr.slice();
+  for (let i = a.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [a[i], a[j]] = [a[j], a[i]];
+  }
+  return a;
+}
+function dropdown(options) {
+  const select = el("select");
+  ["", ...options].forEach(text => {
+    const o = el("option", text || "выберите");
+    o.value = text;
+    select.append(o);
+  });
+  return select;
+}
+const isHook = url => /^https:\/\/((ptb|canary)\.)?discord(app)?\.com\/api\/webhooks\/\d+\/[\w-]+$/.test(url);
+async function post(url, content) {
+  const response = await fetch(url, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ content, allowed_mentions: { parse: [] } })
+  });
+  if (!response.ok) throw new Error("Discord " + response.status);
+}
+const store = {
+  get() { try { return JSON.parse(localStorage.getItem("exam")); } catch (e) { return null; } },
+  set(v) { try { v ? localStorage.setItem("exam", JSON.stringify(v)) : localStorage.removeItem("exam"); } catch (e) {} }
+};
+
+// ===== ТЕСТ =====
+function render(item, i, box) {
+  const hint = text => box.append(el("p", text, "hint"));
+  if (item.type === "one" || item.type === "many") {
+    const many = item.type === "many";
+    if (many) hint("Выберите все верные варианты");
+    const inputs = shuffle(item.options).map(text => {
+      const label = el("label"), input = el("input");
+      input.type = many ? "checkbox" : "radio";
+      input.name = "q" + i;
+      input.value = text;
+      label.append(input, " " + text);
+      box.append(label);
+      return input;
+    });
+    return () => inputs.filter(x => x.checked).map(x => x.value).sort().join("|");
+  }
+  if (item.type === "order") {
+    hint("Расставьте по порядку кнопками ▲ ▼");
+    const order = shuffle(item.options), list = el("div");
+    const draw = () => {
+      list.textContent = "";
+      order.forEach((text, n) => {
+        const row = el("div", undefined, "row");
+        row.append(el("span", (n + 1) + ". " + text));
+        [[-1, "▲"], [1, "▼"]].forEach(([d, sign]) => {
+          const b = btn(sign, () => { [order[n], order[n + d]] = [order[n + d], order[n]]; draw(); });
+          b.disabled = n + d < 0 || n + d >= order.length;
+          row.append(b);
+        });
+        list.append(row);
+      });
+    };
+    draw();
+    box.append(list);
+    return () => order.join("|");
+  }
+  if (item.type === "build") {
+    hint("Нажимайте блоки в нужном порядке. Нажатие на блок в ответе убирает его. Могут быть лишние.");
+    const pool = shuffle(item.options), chosen = [];
+    const answer = el("div", undefined, "chips answer"), rest = el("div", undefined, "chips");
+    const draw = () => {
+      answer.textContent = rest.textContent = "";
+      chosen.forEach((text, n) => answer.append(btn((n + 1) + ". " + text, () => { chosen.splice(n, 1); draw(); })));
+      pool.filter(t => !chosen.includes(t)).forEach(text => rest.append(btn(text, () => { chosen.push(text); draw(); })));
+    };
+    draw();
+    box.append(answer, rest);
+    return () => chosen.join("|");
+  }
+  if (item.type === "num") {
+    const input = el("input");
+    input.type = "number";
+    box.append(input);
+    return () => input.value === "" ? "" : String(Number(input.value));
+  }
+  if (item.type === "blank") {
+    const line = el("p"), selects = [];
+    item.text.split(/\{(\d+)\}/).forEach((part, n) => {
+      if (n % 2 === 0) return line.append(part);
+      selects[part] = dropdown(shuffle(item.options[part]));
+      line.append(selects[part]);
+    });
+    box.append(line);
+    return () => selects.map(s => s.value).join("|");
+  }
+  hint("Выберите для каждого пункта");
+  const selects = shuffle(item.left).map(left => {
+    const row = el("label", left + ": "), select = dropdown(item.options);
+    row.append(select);
+    box.append(row);
+    return [left, select];
+  });
+  return () => selects.map(([left, s]) => left + "=" + s.value).sort().join("|");
+}
+
+let session = null, picked = [], readers = [], ticker = null, message = "", percent = null;
+
+function begin() {
+  $("start").hidden = $("intro").hidden = true;
+  $("form").hidden = $("timer").hidden = false;
+  $("adminBtn").hidden = true;
+  picked = session.ids.map(id => window.DATA.questions[id]);
+  readers = picked.map((item, i) => {
+    const box = el("fieldset");
+    box.append(el("legend", (i + 1) + ". " + item.q));
+    const read = render(item, i, box);
+    $("list").append(box);
+    return read;
+  });
+  const tick = () => {
+    const left = Math.max(0, Math.ceil((session.deadline - Date.now()) / 1000));
+    $("timer").textContent = "Осталось: " + Math.floor(left / 60) + ":" + String(left % 60).padStart(2, "0");
+    if (!left) finish(true);
+  };
+  ticker = setInterval(tick, 500);
+  tick();
+}
+
+async function finish(timeout) {
+  if (percent === null) {
+    clearInterval(ticker);
+    const late = Date.now() > session.deadline + 5000;   // страницу открыли после конца времени
+    const score = late ? 0 : picked.filter((q, i) => hash(q.id + "#" + readers[i]()) === q.key).length;
+    percent = Math.round(score * 100 / picked.length);
+    const spent = Math.min(window.DATA.minutes * 60, Math.round((Date.now() - session.start) / 1000));
+    message = session.name + ": " + percent + "% " +
+      (score * 100 >= window.DATA.pass * picked.length ? "✅ СДАЛ" : "❌ НЕ СДАЛ") +
+      "\nВремя: " + Math.floor(spent / 60) + " мин " + spent % 60 + " с" + (timeout ? " (время вышло)" : "");
+    $("list").textContent = "";
+    $("timer").hidden = true;
+    store.set(null);
+  }
+  const result = (timeout ? "Время вышло. " : "") + "Правильных ответов: " + percent + "%.";
+  $("send").disabled = true;
+  $("status").textContent = result + " Отправляю…";
+  try {
+    const hook = atob(window.DATA.hook);
+    if (!hook) throw new Error();
+    await post(hook, message);
+    $("status").textContent = result;
+    $("form").hidden = true;
+  } catch (e) {
+    $("status").textContent = result + " Результат не отправлен, нажмите кнопку ещё раз.";
+    $("send").textContent = "Отправить результат";
+    $("send").disabled = false;
+  }
+}
+
+$("start").addEventListener("submit", event => {
+  event.preventDefault();
+  const ids = shuffle(Object.entries(window.DATA.plan).flatMap(([s, n]) =>
+    shuffle(window.DATA.questions.filter(q => q.s === s)).slice(0, n))).map(q => q.id);
+  const now = Date.now();
+  session = { name: $("name").value.trim(), ids, start: now, deadline: now + window.DATA.minutes * 60000, stamp: window.DATA.vault.iv };
+  store.set(session);
+  begin();
+});
+$("form").addEventListener("submit", event => { event.preventDefault(); finish(false); });
+$("form").addEventListener("keydown", event => { if (event.key === "Enter" && event.target.tagName === "INPUT") event.preventDefault(); });
+
+// ===== АДМИНКА =====
+let bank = null, password = "", dirty = false;
+window.addEventListener("beforeunload", e => { if (dirty) e.preventDefault(); });
+
+$("adminBtn").onclick = () => {
+  $("exam").hidden = true;
+  $("admin").hidden = false;
+  $("adminBtn").hidden = true;
+  if (bank) return showAdmin();
+  const form = el("form"), input = el("input"), note = el("p");
+  input.type = "password";
+  input.placeholder = "Пароль";
+  input.required = true;
+  form.append(input, " ", el("button", "Войти"), " ", btn("Назад", () => location.reload()), note);
+  form.onsubmit = async event => {
+    event.preventDefault();
+    note.textContent = "Проверяю…";
+    try {
+      bank = await unlock(window.DATA.vault, input.value);
+      password = input.value;
+      showAdmin();
+    } catch (e) {
+      note.textContent = "Неверный пароль.";
+    }
+  };
+  $("admin").textContent = "";
+  $("admin").append(form);
+  input.focus();
+};
+
+function field(parent, title, input) {
+  const label = el("label", title);
+  label.append(el("br"), input);
+  parent.append(label);
+  return input;
+}
+function input(value, type) {
+  const i = el("input");
+  i.type = type || "text";
+  i.value = value;
+  return i;
+}
+
+function showAdmin() {
+  const root = $("admin"), c = bank.settings;
+  root.textContent = "";
+  root.append(el("p", "Изменения увидят участники только после того, как вы скачаете data.js и замените его на GitHub.", "hint"));
+
+  // настройки
+  const set = el("fieldset");
+  set.append(el("legend", "Настройки"));
+  const bind = (title, obj, key, type) => {
+    const i = field(set, title, input(obj[key], type));
+    if (type !== "number") i.style.width = "100%";
+    i.oninput = () => { obj[key] = type === "number" ? Number(i.value) : i.value.trim(); dirty = true; };
+    return i;
+  };
+  bind("Вебхук 2: результаты с сайта", c, "resultHook");
+  bind("Вебхук 1: объявление о тесте", c, "infoHook");
+  bind("Ссылка на тест", c, "link");
+  const info = field(set, "Текст объявления", el("textarea"));
+  info.rows = 5;
+  info.value = c.info;
+  info.oninput = () => { c.info = info.value; dirty = true; };
+  const note = el("p", "", "hint");
+  set.append(btn("Отправить объявление в Discord", async () => {
+    if (!isHook(c.infoHook)) return note.textContent = "Вставьте ссылку вебхука 1.";
+    if (!c.link) return note.textContent = "Укажите ссылку на тест.";
+    try { await post(c.infoHook, (c.info + "\n" + c.link).slice(0, 2000)); note.textContent = "Объявление отправлено."; }
+    catch (e) { note.textContent = "Не отправлено. Проверьте вебхук."; }
+  }), note);
+  bind("Время на тест, минут", c, "minutes", "number");
+  bind("Проходной балл, %", c, "pass", "number");
+  const total = el("p", "", "hint");
+  const count = () => total.textContent = "Всего вопросов в тесте: " + Object.keys(SECTIONS).reduce((n, s) =>
+    n + Math.min(c.plan[s] || 0, bank.questions.filter(q => q.s === s).length), 0);
+  Object.entries(SECTIONS).forEach(([s, title]) =>
+    bind("Вопросов из раздела «" + title + "»", c.plan, s, "number").addEventListener("input", count));
+  set.append(total);
+  const pass = field(set, "Новый пароль (пусто = не менять, минимум 12 символов)", input("", "password"));
+  root.append(set);
+
+  // сохранение
+  const save = el("fieldset"), saveNote = el("p", "", "hint");
+  save.append(el("legend", "Сохранить"), btn("Скачать data.js", async () => {
+    try {
+      if (c.resultHook && !isHook(c.resultHook)) throw new Error("Вебхук результатов указан неверно");
+      if (c.infoHook && !isHook(c.infoHook)) throw new Error("Вебхук объявления указан неверно");
+      if (!(c.minutes > 0)) throw new Error("Время должно быть больше нуля");
+      if (pass.value && pass.value.length < 12) throw new Error("Новый пароль короче 12 символов");
+      saveNote.textContent = "Готовлю файл…";
+      const text = await makeData(bank, pass.value || password);
+      password = pass.value || password;
+      const a = el("a");
+      a.href = URL.createObjectURL(new Blob([text], { type: "text/javascript" }));
+      a.download = "data.js";
+      a.click();
+      dirty = false;
+      saveNote.textContent = "Файл скачан. Замените им data.js на GitHub.";
+    } catch (e) {
+      saveNote.textContent = "Ошибка: " + e.message;
+    }
+  }), saveNote);
+  root.append(save);
+
+  // вопросы
+  const qs = el("fieldset"), list = el("div"), editor = el("div");
+  const filter = dropdown(Object.values(SECTIONS));
+  filter.options[0].textContent = "Все разделы";
+  const search = input("");
+  search.placeholder = "Поиск";
+  const draw = () => {
+    list.textContent = "";
+    bank.questions.forEach((q, i) => {
+      const title = q.q || q.a;
+      if (filter.value && SECTIONS[q.s] !== filter.value) return;
+      if (!(title + q.a).toLowerCase().includes(search.value.toLowerCase())) return;
+      const row = el("div", undefined, "row");
+      row.append(el("span", title), btn("Изменить", () => edit(i)), btn("Удалить", () => {
+        if (!confirm("Удалить вопрос?\n" + title)) return;
+        bank.questions.splice(i, 1);
+        dirty = true;
+        editor.textContent = "";
+        draw(); count();
+      }));
+      list.append(row);
+    });
+  };
+  const edit = i => {
+    const q = i < 0 ? { s: "pk", t: "one", q: "", a: "" } : bank.questions[i];
+    editor.textContent = "";
+    const box = el("fieldset"), sec = el("select"), type = el("select");
+    box.append(el("legend", i < 0 ? "Новый вопрос" : "Редактирование"));
+    Object.entries(SECTIONS).forEach(([v, t]) => { const o = el("option", t); o.value = v; sec.append(o); });
+    Object.entries(TYPES).forEach(([v, t]) => { const o = el("option", t[0]); o.value = v; type.append(o); });
+    sec.value = q.s;
+    type.value = q.t;
+    field(box, "Раздел", sec);
+    field(box, "Тип", type);
+    const text = field(box, "Вопрос", el("textarea"));
+    text.value = q.q;
+    const answers = field(box, "Ответы", el("textarea"));
+    answers.rows = 8;
+    answers.value = q.a;
+    const help = el("p", TYPES[q.t][1], "hint"), error = el("p", "", "hint");
+    type.onchange = () => help.textContent = TYPES[type.value][1];
+    box.append(help, btn("Готово", () => {
+      const next = { s: sec.value, t: type.value, q: text.value.trim(), a: answers.value.trim() };
+      try { compile(next, 0); } catch (e) { return error.textContent = e.message; }
+      i < 0 ? bank.questions.unshift(next) : bank.questions[i] = next;
+      dirty = true;
+      editor.textContent = "";
+      draw(); count();
+    }), " ", btn("Отмена", () => editor.textContent = ""), error);
+    editor.append(box);
+    box.scrollIntoView();
+  };
+  filter.onchange = search.oninput = draw;
+  qs.append(el("legend", "Вопросы"), btn("Добавить вопрос", () => edit(-1)), " ", filter, " ", search, editor, list);
+  root.append(qs, btn("Выйти", () => location.reload()));
+  draw();
+  count();
+}
+
+// ===== ЗАПУСК =====
+const script = document.createElement("script");
+script.src = "data.js?" + Date.now();
+script.onerror = () => $("intro").textContent = "Не найден файл data.js.";
+script.onload = () => {
+  const D = window.DATA;
+  const total = Object.entries(D.plan).reduce((n, [s, k]) => n + Math.min(k, D.questions.filter(q => q.s === s).length), 0);
+  $("intro").textContent = "Вопросов: " + total + ". Время: " + D.minutes + " минут. Проходной балл: " + D.pass + "%. Таймер запускается после нажатия «Начать тест».";
+  $("start").hidden = false;
+  const saved = store.get();
+  if (saved && saved.stamp === D.vault.iv) { session = saved; begin(); }
+};
+document.body.append(script);
+</script>
+</body>
+</html>
