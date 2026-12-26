@@ -30,7 +30,7 @@
 </style>
 </head>
 <body>
-<div class="top"><button type="button" id="practiceBtn">Пробный тест</button> <button type="button" id="logsBtn">Логи</button> <button type="button" id="adminBtn">Админ</button></div>
+<div class="top"><button type="button" id="listBtn">Список вопросов</button> <button type="button" id="logsBtn">Логи</button> <button type="button" id="adminBtn">Админ</button></div>
 <h1>Экзамен SAHP</h1>
 
 <div id="exam">
@@ -317,13 +317,9 @@ function render(item, i, box) {
 let session = null, picked = [], readers = [], ticker = null, message = "", percent = null, log = null;
 
 function begin() {
-  if (session.practice) {
-    $("exam").insertBefore(el("p", "Пробный режим: результат не отправляется и не записывается.", "hint"), $("timer"));
-    $("exam").append(btn("Выйти из пробного теста", () => { clearInterval(ticker); store.set(null); location.reload(); }));
-  }
   $("start").hidden = $("intro").hidden = true;
   $("form").hidden = $("timer").hidden = false;
-  $("adminBtn").hidden = $("logsBtn").hidden = $("practiceBtn").hidden = true;
+  $("adminBtn").hidden = $("logsBtn").hidden = $("listBtn").hidden = true;
   picked = session.ids.map(id => window.DATA.questions[id]);
   readers = picked.map((item, i) => {
     const box = el("fieldset");
@@ -337,18 +333,66 @@ function begin() {
     $("timer").textContent = "Осталось: " + Math.floor(left / 60) + ":" + String(left % 60).padStart(2, "0");
     if (!left) finish(true);
   };
-  if (session.practice) {
-    $("timer").hidden = true;   // пробный тест без ограничения по времени
-  } else {
-    ticker = setInterval(tick, 500);
-    tick();
-  }
+  ticker = setInterval(tick, 500);
+  tick();
+}
+
+// Все вопросы банка с вариантами, без отметок о правильных
+function questionList() {
+  const box = el("div"), search = input(""), items = [];
+  search.placeholder = "Поиск по вопросам и ответам";
+  search.style.width = "100%";
+  box.append(search);
+  Object.entries(SECTIONS).forEach(([s, title]) => {
+    const questions = window.DATA.questions.filter(q => q.s === s);
+    if (!questions.length) return;
+    const section = el("details"), found = [];
+    section.append(el("summary", title + " (" + questions.length + ")"));
+    questions.forEach((q, n) => {
+      const card = el("fieldset");
+      card.append(el("legend", (n + 1) + ". " + q.q));
+      const bullets = options => {
+        const ul = el("ul");
+        options.forEach(o => ul.append(el("li", o)));
+        card.append(ul);
+      };
+      if (q.type === "blank") {
+        card.append(el("p", q.text.replace(/\{(\d+)\}/g, (m, i) => "___ (" + (Number(i) + 1) + ")")));
+        q.options.forEach((options, i) => {
+          card.append(el("p", "Пропуск " + (i + 1) + ":", "hint"));
+          bullets(options);
+        });
+      } else if (q.type === "match") {
+        card.append(el("p", "Пункты:", "hint"));
+        bullets(q.left);
+        card.append(el("p", "Варианты:", "hint"));
+        bullets(q.options);
+      } else if (q.type === "num") {
+        card.append(el("p", "Ответ вписывается числом.", "hint"));
+      } else {
+        bullets(q.options);
+      }
+      section.append(card);
+      found.push(card);
+    });
+    items.push([section, found]);
+    box.append(section);
+  });
+  search.oninput = () => {
+    const text = search.value.trim().toLowerCase();
+    items.forEach(([section, cards]) => {
+      cards.forEach(c => c.hidden = !c.textContent.toLowerCase().includes(text));
+      section.hidden = cards.every(c => c.hidden);
+      section.open = !!text;
+    });
+  };
+  return box;
 }
 
 async function finish(timeout) {
   if (percent === null) {
     clearInterval(ticker);
-    const late = !session.practice && Date.now() > session.deadline + 5000;   // страницу открыли после конца времени
+    const late = Date.now() > session.deadline + 5000;   // страницу открыли после конца времени
     const answers = picked.map((q, i) => {
       const a = readers[i]();
       return { q: q.type === "blank" ? q.text : q.q, type: q.type, a, ok: !late && hash(q.id + "#" + a) === q.key };
@@ -368,11 +412,6 @@ async function finish(timeout) {
   const result = (timeout ? "Время вышло. " : "") + "Правильных ответов: " + percent + "%.";
   $("send").disabled = true;
   $("status").textContent = result + " Отправляю…";
-  if (session.practice) {
-    $("status").textContent = result + " Пробный режим: результат никуда не отправлен.";
-    $("form").hidden = true;
-    return;
-  }
   if (log && window.DATA.logUrl) {
     const entry = log;
     log = null;
@@ -391,17 +430,17 @@ async function finish(timeout) {
   }
 }
 
-function startExam(name, discord, practice) {
+function startExam(name, discord) {
   const ids = shuffle(Object.entries(window.DATA.plan).flatMap(([s, n]) =>
     shuffle(window.DATA.questions.filter(q => q.s === s)).slice(0, n))).map(q => q.id);
   const now = Date.now();
-  session = { name, discord, practice, ids, start: now, deadline: now + window.DATA.minutes * 60000, stamp: window.DATA.vault.iv };
+  session = { name, discord, ids, start: now, deadline: now + window.DATA.minutes * 60000, stamp: window.DATA.vault.iv };
   store.set(session);
   begin();
 }
 $("start").addEventListener("submit", event => {
   event.preventDefault();
-  startExam($("name").value.trim(), $("discord").value.replace(/\D/g, ""), false);
+  startExam($("name").value.trim(), $("discord").value.replace(/\D/g, ""));
 });
 $("form").addEventListener("submit", event => { event.preventDefault(); finish(false); });
 $("form").addEventListener("keydown", event => { if (event.key === "Enter" && event.target.tagName === "INPUT") event.preventDefault(); });
@@ -413,7 +452,7 @@ window.addEventListener("beforeunload", e => { if (dirty) e.preventDefault(); })
 $("adminBtn").onclick = () => {
   $("exam").hidden = true;
   $("admin").hidden = false;
-  $("adminBtn").hidden = $("logsBtn").hidden = $("practiceBtn").hidden = true;
+  $("adminBtn").hidden = $("logsBtn").hidden = $("listBtn").hidden = true;
   if (bank) return showAdmin();
   const form = el("form"), input = el("input"), note = el("p");
   input.type = "password";
@@ -589,7 +628,7 @@ const DEFAULT_LOG_VAULT = {"salt":"0COML/CSvGctCKw4O2DLXw==","iv":"gM8TUNM0m3BP8
 $("logsBtn").onclick = () => {
   $("exam").hidden = true;
   $("admin").hidden = false;
-  $("adminBtn").hidden = $("logsBtn").hidden = $("practiceBtn").hidden = true;
+  $("adminBtn").hidden = $("logsBtn").hidden = $("listBtn").hidden = true;
   const form = el("form"), pass = input("", "password"), note = el("p");
   pass.placeholder = "Пароль логов";
   pass.required = true;
@@ -659,29 +698,27 @@ function showLogs(secret, password) {
   if (url) load();
 }
 
-// ===== ПРОБНЫЙ ТЕСТ (свой пароль) =====
-const PRACTICE_VAULT = {"salt":"jZLvr6PKzxoPdiRMwbe3eg==","iv":"lfSRUtF5xtGb+vy8","data":"+xlEVVFP+6uh2nlxnLCH5oh/GIhYxVUIzzUdmQiPPkwI"};
-$("practiceBtn").onclick = () => {
+// ===== СПИСОК ВОПРОСОВ (свой пароль) =====
+const LIST_VAULT = {"salt":"jZLvr6PKzxoPdiRMwbe3eg==","iv":"lfSRUtF5xtGb+vy8","data":"+xlEVVFP+6uh2nlxnLCH5oh/GIhYxVUIzzUdmQiPPkwI"};
+$("listBtn").onclick = () => {
   if (!window.DATA) return;
   $("exam").hidden = true;
   $("admin").hidden = false;
-  $("adminBtn").hidden = $("logsBtn").hidden = $("practiceBtn").hidden = true;
+  $("adminBtn").hidden = $("logsBtn").hidden = $("listBtn").hidden = true;
   const form = el("form"), pass = input("", "password"), note = el("p");
-  pass.placeholder = "Пароль пробного теста";
+  pass.placeholder = "Пароль списка вопросов";
   pass.required = true;
-  form.append(pass, " ", el("button", "Начать пробный тест"), " ", btn("Назад", () => location.reload()), note);
+  form.append(pass, " ", el("button", "Открыть"), " ", btn("Назад", () => location.reload()), note);
   form.onsubmit = async event => {
     event.preventDefault();
     note.textContent = "Проверяю…";
     try {
-      await unlock(PRACTICE_VAULT, pass.value);
+      await unlock(LIST_VAULT, pass.value);
     } catch (e) {
       return note.textContent = "Неверный пароль.";
     }
-    $("admin").hidden = true;
     $("admin").textContent = "";
-    $("exam").hidden = false;
-    startExam("Пробный", "", true);
+    $("admin").append(el("h2", "Список вопросов"), questionList(), btn("Выйти", () => location.reload()));
   };
   $("admin").textContent = "";
   $("admin").append(form);
@@ -698,7 +735,7 @@ script.onload = () => {
   $("intro").textContent = "Вопросов: " + total + ". Время: " + D.minutes + " минут. Проходной балл: " + D.pass + "%. Таймер запускается после нажатия «Начать тест».";
   $("start").hidden = false;
   const saved = store.get();
-  if (saved && saved.stamp === D.vault.iv) { session = saved; begin(); }
+  if (saved && !saved.practice && saved.stamp === D.vault.iv) { session = saved; begin(); }
 };
 document.body.append(script);
 </script>
