@@ -23,10 +23,14 @@
   .answer { border: 1px dashed #888; border-radius: 8px; padding: 8px; min-height: 40px; }
   #timer { position: sticky; top: 0; background: Canvas; padding: 8px 0; font-weight: 700; font-size: 20px; }
   [hidden] { display: none !important; }
+  body { overflow-wrap: anywhere; }
+  .row span, label, summary { min-width: 0; }
+  details { margin: 6px 0; }
+  summary { cursor: pointer; }
 </style>
 </head>
 <body>
-<div class="top"><button type="button" id="adminBtn">Админ</button></div>
+<div class="top"><button type="button" id="logsBtn">Логи</button> <button type="button" id="adminBtn">Админ</button></div>
 <h1>Экзамен SAHP</h1>
 
 <div id="exam">
@@ -146,6 +150,9 @@ async function makeData(bank, password) {
     questions: bank.questions.map((x, i) => compile(x, i)),
     vault: await lock(bank, password)
   };
+  const old = (typeof window !== "undefined" && window.DATA) || {};
+  data.logUrl = old.logUrl;
+  data.logVault = old.logVault;
   return "window.DATA = " + JSON.stringify(data) + ";\n";
 }
 // ===== ОБЩЕЕ (конец) =====
@@ -193,6 +200,43 @@ const store = {
   get() { try { return JSON.parse(localStorage.getItem("exam")); } catch (e) { return null; } },
   set(v) { try { v ? localStorage.setItem("exam", JSON.stringify(v)) : localStorage.removeItem("exam"); } catch (e) {} }
 };
+
+// Код для Google Apps Script: принимает логи и отдаёт их админу по ключу
+const scriptCode = key => `const KEY = "${key}";
+
+function doPost(e) {
+  const data = JSON.parse(e.postData.contents);
+  const sheet = SpreadsheetApp.getActiveSpreadsheet().getSheets()[0];
+  if (data.read) {
+    if (data.read !== KEY) return reply({ error: "key" });
+    const last = sheet.getLastRow();
+    const from = Math.max(1, last - 299);
+    const rows = last ? sheet.getRange(from, 2, last - from + 1, 1).getValues() : [];
+    return reply({ rows: rows.map(r => r[0]) });
+  }
+  const text = JSON.stringify(data.log || null);
+  if (text.length < 45000) sheet.appendRow([new Date(), text]);
+  return reply({ ok: true });
+}
+
+function reply(value) {
+  return ContentService.createTextOutput(JSON.stringify(value))
+    .setMimeType(ContentService.MimeType.JSON);
+}
+`;
+const isLogUrl = url => /^https:\/\/script\.google\.com\/.+\/exec$/.test(url);
+async function callLog(url, body) {
+  const response = await fetch(url, { method: "POST", headers: { "Content-Type": "text/plain" }, body: JSON.stringify(body) });
+  return response.json();
+}
+
+// Берёт свежий data.js, чтобы не затереть изменения из другой панели
+async function latest() {
+  try {
+    const text = await (await fetch("data.js?" + Date.now(), { cache: "no-store" })).text();
+    window.DATA = JSON.parse(text.slice(text.indexOf("{"), text.lastIndexOf("}") + 1));
+  } catch (e) {}
+}
 
 // ===== ТЕСТ =====
 function render(item, i, box) {
@@ -270,12 +314,12 @@ function render(item, i, box) {
   return () => selects.map(([left, s]) => left + "=" + s.value).sort().join("|");
 }
 
-let session = null, picked = [], readers = [], ticker = null, message = "", percent = null;
+let session = null, picked = [], readers = [], ticker = null, message = "", percent = null, log = null;
 
 function begin() {
   $("start").hidden = $("intro").hidden = true;
   $("form").hidden = $("timer").hidden = false;
-  $("adminBtn").hidden = true;
+  $("adminBtn").hidden = $("logsBtn").hidden = true;
   picked = session.ids.map(id => window.DATA.questions[id]);
   readers = picked.map((item, i) => {
     const box = el("fieldset");
@@ -297,12 +341,18 @@ async function finish(timeout) {
   if (percent === null) {
     clearInterval(ticker);
     const late = Date.now() > session.deadline + 5000;   // страницу открыли после конца времени
-    const score = late ? 0 : picked.filter((q, i) => hash(q.id + "#" + readers[i]()) === q.key).length;
+    const answers = picked.map((q, i) => {
+      const a = readers[i]();
+      return { q: q.type === "blank" ? q.text : q.q, type: q.type, a, ok: !late && hash(q.id + "#" + a) === q.key };
+    });
+    const score = answers.filter(x => x.ok).length;
     percent = Math.round(score * 100 / picked.length);
     const spent = Math.min(window.DATA.minutes * 60, Math.round((Date.now() - session.start) / 1000));
     message = session.name + (session.discord ? " (<@" + session.discord + ">)" : "") + ": " + percent + "% " +
       (score * 100 >= window.DATA.pass * picked.length ? "✅ СДАЛ" : "❌ НЕ СДАЛ") +
       "\nВремя: " + Math.floor(spent / 60) + " мин " + spent % 60 + " с" + (timeout ? " (время вышло)" : "");
+    log = { time: Date.now(), name: session.name, discord: session.discord, percent,
+      passed: score * 100 >= window.DATA.pass * picked.length, spent, answers };
     $("list").textContent = "";
     $("timer").hidden = true;
     store.set(null);
@@ -310,6 +360,11 @@ async function finish(timeout) {
   const result = (timeout ? "Время вышло. " : "") + "Правильных ответов: " + percent + "%.";
   $("send").disabled = true;
   $("status").textContent = result + " Отправляю…";
+  if (log && window.DATA.logUrl) {
+    const entry = log;
+    log = null;
+    try { await callLog(window.DATA.logUrl, { log: entry }); } catch (e) { log = entry; }
+  }
   try {
     const hook = atob(window.DATA.hook);
     if (!hook) throw new Error();
@@ -342,7 +397,7 @@ window.addEventListener("beforeunload", e => { if (dirty) e.preventDefault(); })
 $("adminBtn").onclick = () => {
   $("exam").hidden = true;
   $("admin").hidden = false;
-  $("adminBtn").hidden = true;
+  $("adminBtn").hidden = $("logsBtn").hidden = true;
   if (bank) return showAdmin();
   const form = el("form"), input = el("input"), note = el("p");
   input.type = "password";
@@ -426,6 +481,7 @@ function showAdmin() {
       if (!(c.minutes > 0)) throw new Error("Время должно быть больше нуля");
       if (pass.value && pass.value.length < 12) throw new Error("Новый пароль короче 12 символов");
       saveNote.textContent = "Готовлю файл…";
+      await latest();
       const text = await makeData(bank, pass.value || password);
       password = pass.value || password;
       const a = el("a");
@@ -497,6 +553,94 @@ function showAdmin() {
   root.append(qs, btn("Выйти", () => location.reload()));
   draw();
   count();
+}
+
+function logEntry(x) {
+  const box = el("details");
+  box.append(el("summary", new Date(x.time).toLocaleString("ru-RU") + ", " + x.name + ": " + x.percent + "% " +
+    (x.passed ? "✅" : "❌")));
+  box.append(el("p", "Discord ID: " + (x.discord || "—") + ". Время: " + Math.floor(x.spent / 60) + " мин " + x.spent % 60 + " с", "hint"));
+  x.answers.forEach((r, i) => {
+    const show = text => (text || "—").split("|").join(r.type === "order" || r.type === "build" ? " → " : "; ");
+    box.append(el("p", (r.ok ? "✅ " : "❌ ") + (i + 1) + ". " + r.q + "\nОтвет: " + show(r.a), "hint"));
+  });
+  return box;
+}
+
+// ===== ПАНЕЛЬ ЛОГОВ (отдельный пароль) =====
+const DEFAULT_LOG_VAULT = {"salt":"0COML/CSvGctCKw4O2DLXw==","iv":"gM8TUNM0m3BP8n05","data":"i2sXYTdEeYcVs88TVJiCp3Exdoc2SdqR7M1ywQPHZyKqgGbjnVSpwbiS/DbtG8MpXjTclOQLLqrIBeJV6Q=="};
+
+$("logsBtn").onclick = () => {
+  $("exam").hidden = true;
+  $("admin").hidden = false;
+  $("adminBtn").hidden = $("logsBtn").hidden = true;
+  const form = el("form"), pass = input("", "password"), note = el("p");
+  pass.placeholder = "Пароль логов";
+  pass.required = true;
+  form.append(pass, " ", el("button", "Войти"), " ", btn("Назад", () => location.reload()), note);
+  form.onsubmit = async event => {
+    event.preventDefault();
+    note.textContent = "Проверяю…";
+    try {
+      const secret = await unlock((window.DATA && window.DATA.logVault) || DEFAULT_LOG_VAULT, pass.value);
+      showLogs(secret, pass.value);
+    } catch (e) {
+      note.textContent = "Неверный пароль.";
+    }
+  };
+  $("admin").textContent = "";
+  $("admin").append(form);
+  pass.focus();
+};
+
+function showLogs(secret, password) {
+  const root = $("admin"), note = el("p", "", "hint"), list = el("div");
+  const url = (window.DATA && window.DATA.logUrl) || "";
+
+  const load = async () => {
+    note.textContent = "Загружаю…";
+    list.textContent = "";
+    try {
+      const result = await callLog(url, { read: secret.logKey });
+      if (result.error) return note.textContent = "Ключ не совпадает. Вставьте в Apps Script код из «Подключения» и разверните новую версию.";
+      const entries = result.rows.map(r => { try { return JSON.parse(r); } catch (e) { return null; } })
+        .filter(x => x && Array.isArray(x.answers)).reverse();
+      note.textContent = "Попыток: " + entries.length;
+      entries.forEach(x => list.append(logEntry(x)));
+    } catch (e) {
+      note.textContent = "Не удалось загрузить. Проверьте ссылку веб-приложения и доступ «все».";
+    }
+  };
+
+  const setup = el("details"), link = input(url), code = el("textarea"), setupNote = el("p", "", "hint");
+  code.rows = 6;
+  code.readOnly = true;
+  code.value = scriptCode(secret.logKey);
+  link.style.width = "100%";
+  setup.open = !url;
+  setup.append(el("summary", "Подключение (настраивается один раз)"), el("p",
+    "1. Создайте новую Google Таблицу (sheets.new).\n2. Расширения → Apps Script. Удалите всё и вставьте код ниже.\n3. «Начать развертывание» → «Новое развертывание» → «Веб-приложение».\n4. «Запуск от имени: я», «У кого есть доступ: все». Разрешите доступ.\n5. Вставьте ссылку веб-приложения в поле ниже.\n6. Скачайте data.js и замените на GitHub.", "hint"),
+    code, btn("Скопировать код", () => { code.select(); document.execCommand("copy"); }));
+  field(setup, "Ссылка веб-приложения (заканчивается на /exec)", link);
+  setup.append(btn("Скачать data.js", async () => {
+    if (!window.DATA) return setupNote.textContent = "Не найден data.js.";
+    const next = link.value.trim();
+    if (!isLogUrl(next)) return setupNote.textContent = "Ссылка должна заканчиваться на /exec.";
+    await latest();
+    window.DATA.logUrl = next;
+    window.DATA.logVault = await lock(secret, password);
+    const a = el("a");
+    a.href = URL.createObjectURL(new Blob(["window.DATA = " + JSON.stringify(window.DATA) + ";\n"], { type: "text/javascript" }));
+    a.download = "data.js";
+    a.click();
+    setupNote.textContent = "Файл скачан. Замените им data.js на GitHub и откройте страницу заново.";
+  }), setupNote);
+
+  root.textContent = "";
+  root.append(el("h2", "Логи ответов"));
+  if (url) root.append(btn("Обновить", load), note, list);
+  root.append(setup, btn("Выйти", () => location.reload()));
+  if (url) load();
 }
 
 // ===== ЗАПУСК =====
