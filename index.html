@@ -88,17 +88,20 @@ function compile(x, id) {
     need(x.t === "one" ? right.length === 1 : right.length > 0, "Проверьте отметки +");
     unique(out.options);
     a = mix(right).join("|");
+    if (x.t === "many") out.keys = mix(right.map(r => hash(id + "#" + r)));
   } else if (x.t === "order") {
     need(lines.length > 1, "Нужно минимум 2 пункта");
     unique(lines);
     out.options = mix(lines);
     a = lines.join("|");
+    out.keys = lines.map(l => hash(id + "#" + l));
   } else if (x.t === "build") {
     const right = lines.filter(l => l[0] !== "-");
     out.options = mix(lines.map(l => l.replace(/^-\s*/, "")));
     need(right.length > 0, "Нет правильных блоков");
     unique(out.options);
     a = right.join("|");
+    out.keys = right.map(r => hash(id + "#" + r));
   } else if (x.t === "num") {
     need(lines.length === 1 && !isNaN(Number(lines[0])), "Нужно одно число");
     a = String(Number(lines[0]));
@@ -110,6 +113,7 @@ function compile(x, id) {
     gaps.forEach(unique);
     out.options = gaps.map(mix);
     a = gaps.map(g => g[0]).join("|");
+    out.keys = gaps.map((g, i) => hash(id + "#" + i + "=" + g[0]));
   } else {
     const pairs = lines.map(l => {
       const k = l.indexOf("=");
@@ -120,9 +124,36 @@ function compile(x, id) {
     unique(out.left);
     out.options = mix(new Set(pairs.map(p => p[1])));
     a = mix(pairs.map(p => p.join("="))).join("|");
+    out.keys = mix(pairs.map(p => hash(id + "#" + p.join("="))));
   }
   out.key = hash(id + "#" + a);
   return out;
+}
+
+// Балл за вопрос от 0 до 1. Частичный зачёт: верная часть +1 доля, ошибка −2 доли, не ниже нуля
+function grade(q, a) {
+  if (hash(q.id + "#" + a) === q.key) return 1;
+  if (!q.keys) return 0;                       // вопрос с одним ответом или числом
+  const h = t => hash(q.id + "#" + t), parts = a.split("|");
+  let right = 0, wrong = 0;
+  const count = (part) => q.keys.includes(h(part)) ? right++ : wrong++;
+  if (q.type === "order" || q.type === "build") {
+    // верные = самая длинная цепочка блоков в правильном относительном порядке, остальные — ошибки
+    const given = parts.filter(Boolean).map(h);
+    let row = q.keys.map(() => 0);
+    given.forEach(g => {
+      const next = [];
+      q.keys.forEach((k, j) => next[j] = g === k ? (j ? row[j - 1] : 0) + 1 : Math.max(row[j], j ? next[j - 1] : 0));
+      row = next;
+    });
+    right = row[row.length - 1];
+    wrong = given.length - right;
+  } else if (q.type === "blank") {
+    parts.forEach((p, i) => { if (p) count(i + "=" + p); });
+  } else {                                     // несколько ответов и пары; пустое не считается
+    parts.filter(p => p && !(q.type === "match" && p.endsWith("="))).forEach(count);
+  }
+  return Math.max(0, (right - 2 * wrong) / q.keys.length);
 }
 
 const toB64 = bytes => { let s = ""; bytes.forEach(b => s += String.fromCharCode(b)); return btoa(s); };
@@ -430,19 +461,21 @@ async function finish(timeout) {
     const late = Date.now() > session.deadline + 5000;   // страницу открыли после конца времени
     const answers = picked.map((q, i) => {
       const a = readers[i]();
-      return { q: q.type === "blank" ? q.text : q.q, type: q.type, a, ok: !late && hash(q.id + "#" + a) === q.key };
+      const got = late ? 0 : grade(q, a);
+      return { q: q.type === "blank" ? q.text : q.q, type: q.type, a, ok: got === 1, got: Math.round(got * 100) / 100 };
     });
-    const score = answers.filter(x => x.ok).length;
-    percent = Math.round(score * 100 / picked.length);
+    const score = picked.reduce((sum, q, i) => sum + (late ? 0 : grade(q, answers[i].a)), 0);
+    percent = Math.floor(score * 100 / picked.length + 1e-6);
+    const passed = score * 100 + 1e-6 >= window.DATA.pass * picked.length;
     const spent = Math.min(window.DATA.minutes * 60, Math.round((Date.now() - session.start) / 1000));
     message = session.name + (session.discord ? " (<@" + session.discord + ">)" : "") + ": " + percent + "% " +
-      (score * 100 >= window.DATA.pass * picked.length ? "✅ СДАЛ" : "❌ НЕ СДАЛ") +
+      (passed ? "✅ СДАЛ" : "❌ НЕ СДАЛ") +
       "\nВремя: " + Math.floor(spent / 60) + " мин " + spent % 60 + " с" + (timeout ? " (время вышло)" : "");
-    if (score * 100 >= window.DATA.pass * picked.length) {
+    if (passed) {
       message += "\n\n" + PRACTICE_TEXT + "\n\n" + PING_ROLES.map(id => "<@&" + id + ">").join(" ");
     }
     log = { time: Date.now(), name: session.name, discord: session.discord, percent,
-      passed: score * 100 >= window.DATA.pass * picked.length, spent, answers };
+      passed, spent, answers };
     $("list").textContent = "";
     $("timer").hidden = true;
     store.set(null);
@@ -690,7 +723,7 @@ function logEntry(x) {
   box.append(el("p", "Discord ID: " + (x.discord || "—") + ". Время: " + Math.floor(x.spent / 60) + " мин " + x.spent % 60 + " с", "hint"));
   x.answers.forEach((r, i) => {
     const show = text => (text || "—").split("|").join(r.type === "order" || r.type === "build" ? " → " : "; ");
-    box.append(el("p", (r.ok ? "✅ " : "❌ ") + (i + 1) + ". " + r.q + "\nОтвет: " + show(r.a), "hint"));
+    box.append(el("p", (r.ok ? "✅ " : r.got > 0 ? "⚠️ " + Math.round(r.got * 100) + "% " : "❌ ") + (i + 1) + ". " + r.q + "\nОтвет: " + show(r.a), "hint"));
   });
   return box;
 }
