@@ -150,6 +150,8 @@ async function makeData(bank, password) {
     questions: bank.questions.map((x, i) => compile(x, i)),
     vault: await lock(bank, password)
   };
+  // ответы для «Списка вопросов»: открываются паролем списка (ключом логов) или паролем админа
+  if (c.readKey) data.list = await lock(bank.questions.map(x => x.a), c.readKey);
   const old = (typeof window !== "undefined" && window.DATA) || {};
   data.logUrl = old.logUrl;
   return "window.DATA = " + JSON.stringify(data) + ";\n";
@@ -341,7 +343,7 @@ function begin() {
 }
 
 // Все вопросы банка с вариантами, без отметок о правильных
-function questionList() {
+function questionList(answers) {
   const box = el("div"), search = input(""), items = [];
   search.placeholder = "Поиск по вопросам и ответам";
   search.style.width = "100%";
@@ -353,12 +355,42 @@ function questionList() {
     section.append(el("summary", title + " (" + questions.length + ")"));
     questions.forEach((q, n) => {
       const card = el("fieldset");
-      card.append(el("legend", (n + 1) + ". " + q.q));
-      const bullets = options => {
-        const ul = el("ul");
-        options.forEach(o => ul.append(el("li", o)));
+      card.append(el("legend", (n + 1) + ". " + q.q), el("p", "Тип: " + TYPES[q.type][0], "hint"));
+      const bullets = (options, right = [], tag = "ul") => {
+        const ul = el(tag);
+        options.forEach(o => {
+          const li = el("li", right.includes(o) ? "✅ " + o : o);
+          if (right.includes(o)) li.style.fontWeight = "bold";
+          ul.append(li);
+        });
         card.append(ul);
       };
+      if (answers) {
+        const lines = answers[q.id].split("\n").map(s => s.trim()).filter(Boolean);
+        const label = text => card.append(el("p", text, "hint"));
+        if (q.type === "order") {
+          label("Правильный порядок:");
+          bullets(lines, [], "ol");
+        } else if (q.type === "build") {
+          label("Правильная сборка по порядку:");
+          bullets(lines.filter(l => l[0] !== "-"), [], "ol");
+          const extra = lines.filter(l => l[0] === "-").map(l => l.slice(1).trim());
+          if (extra.length) { label("Лишние блоки:"); bullets(extra); }
+        } else if (q.type === "match") {
+          label("Правильные пары:");
+          bullets(lines.map(l => l.replace("=", "→")));
+        } else if (q.type === "num") {
+          label("Правильный ответ:");
+          bullets(lines, lines);
+        } else if (q.type === "blank") {
+          card.append(el("p", answers[q.id].replace(/\[([^\]]*)\]/g, (m, g) => "✅ " + g.split("|")[0].trim())));
+        } else {
+          bullets(lines.map(l => l.replace(/^\+\s*/, "")), lines.filter(l => l[0] === "+").map(l => l.slice(1).trim()));
+        }
+        section.append(card);
+        found.push(card);
+        return;
+      }
       if (q.type === "blank") {
         card.append(el("p", q.text.replace(/\{(\d+)\}/g, (m, i) => "___ (" + (Number(i) + 1) + ")")));
         q.options.forEach((options, i) => {
@@ -747,14 +779,19 @@ $("listBtn").onclick = () => {
   form.onsubmit = async event => {
     event.preventDefault();
     note.textContent = "Проверяю…";
+    let answers = null;
     try {
-      try { await unlock(LIST_VAULT, pass.value); }
-      catch (e) { await unlock(window.DATA.vault, pass.value); }
+      let key;
+      try { key = (await unlock(LIST_VAULT, pass.value)).logKey; }
+      catch (e) { answers = (await adminOpen(pass.value)).questions.map(x => x.a); }
+      if (key && window.DATA.list) try { answers = await unlock(window.DATA.list, key); } catch (e) {}
     } catch (e) {
       return note.textContent = "Неверный пароль.";
     }
     $("admin").textContent = "";
-    $("admin").append(el("h2", "Список вопросов"), questionList(), btn("Выйти", () => location.reload()));
+    $("admin").append(el("h2", "Список вопросов"));
+    if (!answers) $("admin").append(el("p", "Правильные ответы не показаны: сохраните data.js в админ-панели заново или войдите паролем админа."));
+    $("admin").append(questionList(answers), btn("Выйти", () => location.reload()));
   };
   $("admin").textContent = "";
   $("admin").append(form);
